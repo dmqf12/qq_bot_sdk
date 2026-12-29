@@ -78,6 +78,8 @@ pub struct ShortId {
     event: Mutex<Recent>,
     pending: AtomicUsize,
     last_flush: Mutex<Instant>,
+    /// 串行化写盘，避免两个线程同时写同一个临时文件
+    flush_lock: Mutex<()>,
 }
 
 impl ShortId {
@@ -97,6 +99,7 @@ impl ShortId {
             event: Mutex::new(event),
             pending: AtomicUsize::new(0),
             last_flush: Mutex::new(Instant::now()),
+            flush_lock: Mutex::new(()),
         })
     }
 
@@ -117,7 +120,7 @@ impl ShortId {
 
     /// `msg_id` → 短码：10 位。
     pub fn msg(&self, real: &str) -> String {
-        let short = tail(real, RECENT_LEN);
+        let short = tail(&sha1_hex(real), RECENT_LEN);
         let changed = lock(&self.msg).insert(short.clone(), real.to_string());
         if changed {
             self.mark_dirty();
@@ -127,7 +130,7 @@ impl ShortId {
 
     /// `event_id` → 短码：10 位。
     pub fn event(&self, real: &str) -> String {
-        let short = tail(real, RECENT_LEN);
+        let short = tail(&sha1_hex(real), RECENT_LEN);
         let changed = lock(&self.event).insert(short.clone(), real.to_string());
         if changed {
             self.mark_dirty();
@@ -159,8 +162,25 @@ impl ShortId {
             .ok_or_else(|| Error::Other(format!("短 id 未登记: {short}")))
     }
 
+    /// 短码查回原始 id：`g/u` 开头的查 chat_id / user_id，10 位 hex 的先查 msg_id 再查 event_id。
+    pub fn original(&self, short: &str) -> Result<String> {
+        if let Some(code) = short.strip_prefix(['g', 'u'])
+            && is_short_code(code)
+        {
+            return self.decode_chat(short);
+        }
+        if is_short_code(short) {
+            return self
+                .decode_msg(short)
+                .or_else(|_| self.decode_event(short))
+                .map_err(|_| Error::Other(format!("短 id 未登记: {short}")));
+        }
+        Err(Error::Other(format!("不是短 id: {short}")))
+    }
+
     /// 立即把所有映射写盘。
     pub fn flush(&self) -> Result<()> {
+        let _guard = lock(&self.flush_lock);
         write_json(&self.dir.join(SHORT_FILE), &*lock(&self.chat))?;
         write_json(&self.dir.join(MSG_FILE), &lock(&self.msg).pairs)?;
         write_json(&self.dir.join(EVENT_FILE), &lock(&self.event).pairs)?;
@@ -263,6 +283,14 @@ impl BotClient {
         match self.short_id() {
             Some(short) if is_short_code(msg_id) => short.decode_msg(msg_id),
             _ => Ok(msg_id.to_string()),
+        }
+    }
+
+    /// 用短码查原始 id（未开启短 id 直接报错）。
+    pub(crate) fn original_id(&self, short: &str) -> Result<String> {
+        match self.short_id() {
+            Some(short_id) => short_id.original(short),
+            None => Err(Error::Other("未启用短 id".into())),
         }
     }
 
@@ -369,6 +397,24 @@ mod tests {
         short.flush().unwrap();
         let reopened = ShortId::open(&dir).unwrap();
         assert_eq!(reopened.decode_chat(&group).unwrap(), openid);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn original_lookup() {
+        let (short, dir) = open_temp("original");
+        let openid = "E3A1B2C4D5E6F7A8B9C0D1E2F3A4B5C6";
+
+        let group = short.chat(&format!("groups/{openid}")).unwrap();
+        let user = short.user(openid);
+        let msg = short.msg("ROBOT1.0_msg");
+        let event = short.event("ROBOT1.0_event");
+
+        assert_eq!(short.original(&group).unwrap(), openid);
+        assert_eq!(short.original(&user).unwrap(), openid);
+        assert_eq!(short.original(&msg).unwrap(), "ROBOT1.0_msg");
+        assert_eq!(short.original(&event).unwrap(), "ROBOT1.0_event");
+        assert!(short.original("not-a-short-id").is_err());
         let _ = std::fs::remove_dir_all(&dir);
     }
 

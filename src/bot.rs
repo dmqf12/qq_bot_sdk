@@ -221,6 +221,13 @@ impl Bot {
             .await
     }
 
+    /// 用短码查回原始 id（`chat_id` / `user_id` 返回 openid，`msg_id` / `event_id` 返回原串）。
+    ///
+    /// 需要先 `enable_short_id()`。
+    pub fn original_id(&self, short: &str) -> Result<String> {
+        self.client.original_id(short)
+    }
+
     /// 撤回消息：自己 2 分钟内发的，或机器人是群管理员时可撤回他人的消息。
     pub async fn delete_msg(&self, chat_id: &str, msg_id: &str) -> Result<()> {
         let target = Target::parse(chat_id)?;

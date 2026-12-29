@@ -88,6 +88,13 @@ Bot::new("config/bot.json")?
 | `msg_id.json` | `[["a1b2c3d4e5", "真实 msg_id"], ...]`，只留最近 1000 条 |
 | `event_id.json` | 同上 |
 
+查回原始 id：
+
+```rust
+bot.original_id("g1a2b3c4").unwrap();   // → 真实 openid
+bot.original_id("a1b2c3d4e5").unwrap(); // → 真实 msg_id / event_id
+```
+
 写盘攒批：攒满 50 条或距上次超过 1 秒才写一次，进程退出时再刷一次。哈希不可逆，`qqid/` 丢了旧短码就还原不回去（会报「短 id 未登记」）。
 
 ## 富媒体上传与缓存

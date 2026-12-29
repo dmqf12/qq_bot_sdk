@@ -96,3 +96,52 @@ impl FileCache {
         Ok(())
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn temp_file(tag: &str) -> PathBuf {
+        let path = std::env::temp_dir().join(format!("qqbot_cache_{tag}.json"));
+        let _ = std::fs::remove_file(&path);
+        path
+    }
+
+    fn uploaded() -> UploadedFile {
+        UploadedFile {
+            file_uuid: "uuid".to_string(),
+            file_info: "INFO".to_string(),
+            ttl: Some(3600),
+        }
+    }
+
+    #[test]
+    fn local_file_hits_only_when_md5_matches() {
+        let path = temp_file("md5");
+        let cache = FileCache::open(&path).unwrap();
+
+        cache.store("/a.jpg", "abc", &uploaded()).unwrap();
+        assert_eq!(cache.lookup("/a.jpg", "abc").unwrap().file_info, "INFO");
+        // 内容变了不复用
+        assert!(cache.lookup("/a.jpg", "changed").is_none());
+
+        // 落盘后重新打开仍能命中
+        let reopened = FileCache::open(&path).unwrap();
+        assert_eq!(reopened.lookup("/a.jpg", "abc").unwrap().file_uuid, "uuid");
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn url_hits_by_key() {
+        let path = temp_file("url");
+        let cache = FileCache::open(&path).unwrap();
+
+        cache.store("https://example.com/a.jpg", "", &uploaded()).unwrap();
+        assert_eq!(
+            cache.lookup("https://example.com/a.jpg", "").unwrap().file_info,
+            "INFO"
+        );
+        assert!(cache.lookup("https://example.com/b.jpg", "").is_none());
+        let _ = std::fs::remove_file(&path);
+    }
+}

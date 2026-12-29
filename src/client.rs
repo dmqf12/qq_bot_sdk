@@ -16,7 +16,7 @@ use crate::token;
 /// 平台 API 基地址。
 const API_BASE: &str = "https://api.bot.qq.com";
 
-/// 默认的 `file_id` 缓存文件。
+/// 默认的 `file_info` 缓存文件。
 const CACHE_PATH: &str = "config/file_info.json";
 
 /// 允许重试的错误最多重试几次。

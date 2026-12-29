@@ -150,3 +150,82 @@ pub struct Attachment {
     #[serde(default)]
     pub height: Option<u32>,
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    fn raw(t: &str, d: Value) -> RawEvent {
+        RawEvent {
+            id: Some("EVENT_ID".to_string()),
+            t: t.to_string(),
+            d,
+            s: None,
+        }
+    }
+
+    #[test]
+    fn group_at_message() {
+        let event = Event::from_raw(raw(
+            "GROUP_AT_MESSAGE_CREATE",
+            json!({
+                "id": "MSG_ID",
+                "content": "hi",
+                "group_openid": "GROUP_OPENID",
+                "author": { "member_openid": "MEMBER_OPENID" },
+                "attachments": [{
+                    "url": "https://example.com/a.jpg",
+                    "filename": "a.jpg",
+                    "content_type": "image/jpeg",
+                    "size": 12
+                }]
+            }),
+        ));
+
+        assert_eq!(event.chat_id, "groups/GROUP_OPENID");
+        assert_eq!(event.user_id, "MEMBER_OPENID");
+        assert_eq!(event.msg_id, "MSG_ID");
+        assert_eq!(event.event_id, "EVENT_ID");
+        assert_eq!(event.content, "hi");
+        assert_eq!(event.kind, EventKind::File);
+        assert_eq!(event.attachments.len(), 1);
+        assert_eq!(event.attachments[0].content_type.as_deref(), Some("image/jpeg"));
+    }
+
+    #[test]
+    fn c2c_message() {
+        let event = Event::from_raw(raw(
+            "C2C_MESSAGE_CREATE",
+            json!({
+                "id": "MSG_ID",
+                "content": "ping",
+                "author": { "user_openid": "USER_OPENID" }
+            }),
+        ));
+
+        assert_eq!(event.chat_id, "users/USER_OPENID");
+        assert_eq!(event.user_id, "USER_OPENID");
+        assert_eq!(event.kind, EventKind::Text);
+        assert_eq!(event.content, "ping");
+    }
+
+    #[test]
+    fn group_join_request() {
+        let event = Event::from_raw(raw(
+            "GROUP_JOIN_REQUEST",
+            json!({ "group_openid": "GROUP_OPENID", "member_openid": "MEMBER_OPENID" }),
+        ));
+
+        assert_eq!(event.chat_id, "groups/GROUP_OPENID");
+        assert_eq!(event.user_id, "MEMBER_OPENID");
+        assert_eq!(event.kind, EventKind::GroupJoinRequest);
+    }
+
+    #[test]
+    fn unknown_event_keeps_name() {
+        let event = Event::from_raw(raw("SOMETHING_NEW", json!({})));
+        assert_eq!(event.kind, EventKind::Other("SOMETHING_NEW".to_string()));
+        assert!(event.chat_id.is_empty());
+    }
+}

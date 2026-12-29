@@ -150,10 +150,10 @@ impl OutgoingMessage {
         }))
     }
 
-    /// 富媒体消息（`file_id` 来自上传接口）。
-    pub fn media(file_id: impl Into<String>) -> Self {
+    /// 富媒体消息（`file_info` 来自上传接口）。
+    pub fn media(file_info: impl Into<String>) -> Self {
         Self::new(Content::Media(MediaInfo {
-            file_info: file_id.into(),
+            file_info: file_info.into(),
         }))
     }
 
