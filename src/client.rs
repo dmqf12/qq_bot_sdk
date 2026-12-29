@@ -10,6 +10,7 @@ use serde_json::Value;
 use crate::cache::FileCache;
 use crate::config::Credentials;
 use crate::error::{Error, Result};
+use crate::short_id::ShortId;
 use crate::token;
 
 /// 平台 API 基地址。
@@ -27,6 +28,7 @@ pub struct BotClient {
     http: reqwest::Client,
     creds: Credentials,
     file_cache: Option<Arc<FileCache>>,
+    pub(crate) short_id: Option<Arc<ShortId>>,
 }
 
 impl BotClient {
@@ -43,12 +45,19 @@ impl BotClient {
             http: reqwest::Client::new(),
             creds,
             file_cache,
+            short_id: None,
         }
     }
 
     /// 改用其它缓存路径。
     pub fn with_file_cache(mut self, path: impl Into<PathBuf>) -> Result<Self> {
         self.file_cache = Some(Arc::new(FileCache::open(path)?));
+        Ok(self)
+    }
+
+    /// 启用短 id：打开短码目录，已有映射读进内存。
+    pub fn with_short_id(mut self, dir: impl Into<PathBuf>) -> Result<Self> {
+        self.short_id = Some(Arc::new(ShortId::open(dir)?));
         Ok(self)
     }
 

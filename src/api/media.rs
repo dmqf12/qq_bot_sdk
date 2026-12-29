@@ -30,6 +30,7 @@ impl BotClient {
         file_type: FileType,
     ) -> Result<String> {
         let source = source.as_ref();
+        let target = &self.resolve_target(target)?;
         let uploaded = if is_url(source) {
             self.upload_url(target, source, file_type).await?
         } else {

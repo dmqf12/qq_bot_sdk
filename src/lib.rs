@@ -8,6 +8,7 @@
 //! - [`gateway`]：WebSocket 网关（心跳、重连、Resume）
 //! - [`config`] / [`token`]：凭证与 AccessToken
 //! - [`cache`]：`file_info` 缓存
+//! - [`short_id`]：把长 id 压成短码（可选，`Bot::enable_short_id`）
 //!
 //! # 快速上手
 //! ```no_run
@@ -35,6 +36,7 @@ mod digest;
 pub mod error;
 pub mod gateway;
 pub mod model;
+pub mod short_id;
 pub mod token;
 
 pub use bot::{Bot, To};
@@ -46,3 +48,4 @@ pub use model::event::{Attachment, Event, EventKind, RawEvent};
 pub use model::gateway::Intents;
 pub use model::media::{FileType, UploadedFile};
 pub use model::message::{OutgoingMessage, Target};
+pub use short_id::ShortId;

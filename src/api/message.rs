@@ -16,16 +16,23 @@ impl BotClient {
         target: &Target,
         message: &OutgoingMessage,
     ) -> Result<SentMessage> {
+        let target = self.resolve_target(target)?;
+        let message = self.resolve_reply(message)?;
         let body = serde_json::to_value(message.to_body())?;
         let value = self
             .request(Method::POST, &target.messages_path(), Some(&body))
             .await?;
-        Ok(serde_json::from_value(value)?)
+
+        let mut sent: SentMessage = serde_json::from_value(value)?;
+        sent.id = self.shorten_msg_id(&sent.id);
+        Ok(sent)
     }
 
     /// 撤回消息（仅限自己发的、2 分钟内的消息）。
     pub async fn delete_message(&self, target: &Target, message_id: &str) -> Result<()> {
-        self.request(Method::DELETE, &target.message_path(message_id), None)
+        let target = self.resolve_target(target)?;
+        let message_id = self.resolve_msg_id(message_id)?;
+        self.request(Method::DELETE, &target.message_path(&message_id), None)
             .await?;
         Ok(())
     }

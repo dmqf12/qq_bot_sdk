@@ -14,6 +14,7 @@ use crate::model::event::Event;
 use crate::model::gateway::Intents;
 use crate::model::media::FileType;
 use crate::model::message::{OutgoingMessage, SentMessage, Target};
+use crate::short_id::SHORT_ID_DIR;
 
 /// 事件回调：`Fn(事件, Bot)`，在独立任务里执行，不阻塞收包。
 type Handler = Arc<dyn Fn(Event, Bot) -> BoxFuture<'static, ()> + Send + Sync>;
@@ -27,7 +28,8 @@ pub struct To {
 }
 
 impl To {
-    /// 主动消息：`chat_id` 形如 `groups/{group_openid}` 或 `users/{user_openid}`。
+    /// 主动消息：`chat_id` 形如 `groups/{group_openid}` / `users/{user_openid}`，
+    /// 开启短 id 时传 `g{短码}` / `u{短码}`。
     pub fn new(chat_id: impl Into<String>) -> Self {
         Self {
             chat_id: chat_id.into(),
@@ -62,6 +64,8 @@ impl From<String> for To {
 }
 
 /// 机器人：持有客户端，负责连网关、分发事件、发消息。
+///
+/// 需要短 id 时在 `on_event` 前加 `.enable_short_id()?`。
 ///
 /// ```no_run
 /// use qq_bot_sdk::Bot;
@@ -103,6 +107,17 @@ impl Bot {
     /// 改用其它 `file_info` 缓存路径（默认 `config/file_info.json`）。
     pub fn with_file_cache(mut self, path: impl Into<PathBuf>) -> Result<Self> {
         self.client = Arc::new(BotClient::clone(&self.client).with_file_cache(path)?);
+        Ok(self)
+    }
+
+    /// 启用短 id：事件里的 id 都换成短码，映射存在 `qqid/`。
+    pub fn enable_short_id(self) -> Result<Self> {
+        self.enable_short_id_in(SHORT_ID_DIR)
+    }
+
+    /// 启用短 id，并指定映射目录。
+    pub fn enable_short_id_in(mut self, dir: impl Into<PathBuf>) -> Result<Self> {
+        self.client = Arc::new(BotClient::clone(&self.client).with_short_id(dir)?);
         Ok(self)
     }
 

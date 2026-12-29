@@ -4,6 +4,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::error::{Error, Result};
+use crate::short_id::is_short_code;
 
 /// 发送目标：单聊（user_openid）或群聊（group_openid）。
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -21,20 +22,31 @@ impl Target {
         Self::Group(group_openid.into())
     }
 
-    /// 会话标识：`groups/{group_openid}` 或 `users/{user_openid}`。
+    /// 会话标识：开启短 id 时是 `g{短码}` / `u{短码}`，
+    /// 否则是 `groups/{group_openid}` / `users/{user_openid}`。
     pub fn chat_id(&self) -> String {
         match self {
-            Self::Group(id) => format!("groups/{id}"),
-            Self::C2c(id) => format!("users/{id}"),
+            Self::Group(id) => chat_text('g', "groups", id),
+            Self::C2c(id) => chat_text('u', "users", id),
         }
     }
 
-    /// 从 `groups/{openid}` / `users/{openid}` 解析。
+    /// 从 `groups/{openid}`、`users/{openid}`、`g{短码}`、`u{短码}` 解析。
     pub fn parse(chat_id: &str) -> Result<Self> {
         if let Some(id) = chat_id.strip_prefix("groups/") {
             return Ok(Self::Group(id.to_string()));
         }
         if let Some(id) = chat_id.strip_prefix("users/") {
+            return Ok(Self::C2c(id.to_string()));
+        }
+        if let Some(id) = chat_id.strip_prefix('g')
+            && is_short_code(id)
+        {
+            return Ok(Self::Group(id.to_string()));
+        }
+        if let Some(id) = chat_id.strip_prefix('u')
+            && is_short_code(id)
+        {
             return Ok(Self::C2c(id.to_string()));
         }
         Err(Error::Other(format!("无法识别的 chat_id: {chat_id}")))
@@ -369,4 +381,30 @@ pub struct SentMessage {
 pub struct ExtInfo {
     #[serde(default)]
     pub ref_idx: Option<String>,
+}
+
+/// 会话标识：短码用单字母前缀，真实 openid 用完整前缀。
+fn chat_text(prefix: char, long: &str, id: &str) -> String {
+    if is_short_code(id) {
+        format!("{prefix}{id}")
+    } else {
+        format!("{long}/{id}")
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parse_short_and_long_chat_id() {
+        let short = Target::parse("g1a2b3c4d").unwrap();
+        assert_eq!(short, Target::Group("1a2b3c4d".to_string()));
+        assert_eq!(short.chat_id(), "g1a2b3c4d");
+        assert_eq!(Target::parse("u1a2b3c4d").unwrap().chat_id(), "u1a2b3c4d");
+
+        let long = Target::parse("groups/E3A1B2C4").unwrap();
+        assert_eq!(long, Target::Group("E3A1B2C4".to_string()));
+        assert_eq!(long.chat_id(), "groups/E3A1B2C4");
+    }
 }

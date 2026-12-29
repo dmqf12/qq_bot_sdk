@@ -38,7 +38,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
 | 字段 | 说明 |
 | --- | --- |
-| `chat_id` | `groups/{group_openid}` 或 `users/{user_openid}` |
+| `chat_id` | `groups/{group_openid}` 或 `users/{user_openid}`；开启短 id 时是 `g{短码}` / `u{短码}` |
 | `user_id` | 发送者 openid |
 | `msg_id` | 消息 id，被动回复 / 撤回用 |
 | `event_id` | 事件 id |
@@ -49,7 +49,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 ## 发送
 
 第一个参数是**发送目标**：给 `&Event` 就是被动回复（自动带上 `msg_id`，60 分钟内有效），
-给 `chat_id` 字符串就是主动消息。
+给 `chat_id` 字符串就是主动消息（开启短 id 时两种都可以传短码）。
 
 ```rust
 bot.send_text(&event, "你好").await?;               // 被动回复
@@ -61,6 +61,34 @@ bot.send_file(&event, "https://example.com/a.pdf").await?;
 bot.delete_msg("groups/XXX", "msg_id").await?;       // 撤回（2 分钟内或机器人为管理员）
 bot.send(&event, OutgoingMessage::markdown("# hi")).await?;  // 任意消息
 ```
+
+## 短 id（可选）
+
+```rust
+Bot::new("config/bot.json")?
+    .enable_short_id()?          // 映射目录默认 qqid/，可用 enable_short_id_in(dir) 换
+    .on_event(|event, bot| async move {
+        // event.chat_id 形如 g1a2b3c4，event.user_id 形如 u9f8e7d6c
+        let _ = bot.send_text(&event, "pong").await;
+    })
+    .run()
+    .await?;
+```
+
+开启后事件的 id 全部是短码，发送 / 撤回也直接用短码，SDK 内部自动还原成真实 id：
+
+- `chat_id` / `user_id`：`sha1` 末 8 位 + 前缀 → `g1a2b3c4` / `u1a2b3c4`（撞码时自动加长一位）
+- `msg_id` / `event_id`：`sha1` 末 10 位
+
+映射落盘在 `qqid/`：
+
+| 文件 | 内容 |
+| --- | --- |
+| `short_id.json` | `{ "g1a2b3c4": "真实 openid", ... }` |
+| `msg_id.json` | `[["a1b2c3d4e5", "真实 msg_id"], ...]`，只留最近 1000 条 |
+| `event_id.json` | 同上 |
+
+写盘攒批：攒满 50 条或距上次超过 1 秒才写一次，进程退出时再刷一次。哈希不可逆，`qqid/` 丢了旧短码就还原不回去（会报「短 id 未登记」）。
 
 ## 富媒体上传与缓存
 

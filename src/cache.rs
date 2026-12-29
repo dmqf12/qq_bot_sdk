@@ -12,6 +12,7 @@
 //! ```
 //!
 //! 本地文件复用前重新算 md5 比对，内容变了就重新上传并覆盖条目；链接按 key 直接命中。
+//! 键不带会话：同一个文件 / 链接在任何会话里都复用同一份 `file_info`。
 
 use std::collections::HashMap;
 use std::path::PathBuf;

@@ -254,7 +254,8 @@ impl Gateway {
             d: data,
             s: payload.s,
         };
-        let event = Event::from_raw(raw);
+        let mut event = Event::from_raw(raw);
+        self.client.shorten_event(&mut event);
         let handler = Arc::clone(handler);
         tokio::spawn(async move { handler(event).await });
         None
