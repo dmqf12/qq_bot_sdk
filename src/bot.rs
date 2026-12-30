@@ -1,7 +1,7 @@
 //! 上层入口：一个 [`Bot`] 就能收消息、发消息。
 
 use std::future::Future;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::Arc;
 
 use futures_util::future::BoxFuture;
@@ -71,7 +71,7 @@ impl From<String> for To {
 /// use qq_bot_sdk::Bot;
 ///
 /// # async fn demo() -> Result<(), Box<dyn std::error::Error>> {
-/// Bot::new("config/bot.json")?
+/// Bot::new("你的 appid", "你的 secret")
 ///     .on_event(|event, bot| async move {
 ///         if event.content == "ping" {
 ///             let _ = bot.send_text(&event, "pong").await;
@@ -90,9 +90,9 @@ pub struct Bot {
 }
 
 impl Bot {
-    /// 从配置文件创建（字段 `qqbot_appid` / `qqbot_secret`）。
-    pub fn new(config: impl AsRef<Path>) -> Result<Self> {
-        Ok(Self::with_credentials(Credentials::from_file(config)?))
+    /// 用 appid / secret 创建。
+    pub fn new(app_id: impl Into<String>, client_secret: impl Into<String>) -> Self {
+        Self::with_credentials(Credentials::new(app_id, client_secret))
     }
 
     /// 用凭证创建。

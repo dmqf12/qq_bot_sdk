@@ -2,17 +2,6 @@
 
 QQ 开放平台机器人 API v2 的 Rust SDK。
 
-## 配置文件
-
-`config/bot.json`：
-
-```json
-{
-  "qqbot_appid": "你的 appid",
-  "qqbot_secret": "你的 secret"
-}
-```
-
 ## 用法
 
 ```rust
@@ -20,7 +9,7 @@ use qq_bot_sdk::Bot;
 
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
-    Bot::new("config/bot.json")?
+    Bot::new("你的 appid", "你的 secret")
         .on_event(|event, bot| async move {
             if event.content == "ping" {
                 let _ = bot.send_text(&event, "pong").await;
@@ -30,6 +19,15 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .await?;
     Ok(())
 }
+```
+
+凭证也可以从配置文件读（`{"qqbot_appid": "xxx", "qqbot_secret": "xxx"}`）：
+
+```rust
+use qq_bot_sdk::{Bot, Credentials};
+
+let creds = Credentials::from_file("config/bot.json")?;
+Bot::with_credentials(creds)
 ```
 
 ## 事件
@@ -65,7 +63,7 @@ bot.send(&event, OutgoingMessage::markdown("# hi")).await?;  // 任意消息
 ## 短 id（可选）
 
 ```rust
-Bot::new("config/bot.json")?
+Bot::new("你的 appid", "你的 secret")
     .enable_short_id()?          // 映射目录默认 qqid/，可用 enable_short_id_in(dir) 换
     .on_event(|event, bot| async move {
         // event.chat_id 形如 g1a2b3c4，event.user_id 形如 u9f8e7d6c

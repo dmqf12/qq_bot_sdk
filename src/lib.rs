@@ -15,7 +15,7 @@
 //! use qq_bot_sdk::Bot;
 //!
 //! # async fn demo() -> Result<(), Box<dyn std::error::Error>> {
-//! Bot::new("config/bot.json")?
+//! Bot::new("你的 appid", "你的 secret")
 //!     .on_event(|event, bot| async move {
 //!         if event.content == "ping" {
 //!             let _ = bot.send_text(&event, "pong").await;
