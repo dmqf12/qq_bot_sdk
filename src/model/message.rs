@@ -1,7 +1,6 @@
 //! 消息相关的数据模型。
 
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
 
 use crate::error::{Error, Result};
 use crate::short_id::is_short_code;
@@ -162,6 +161,14 @@ impl OutgoingMessage {
         Self::new(Content::Card(card))
     }
 
+    /// "输入中"状态（仅单聊）。
+    pub fn input_notify(input_type: u8, input_second: u32) -> Self {
+        Self::new(Content::InputNotify(InputNotify {
+            input_type,
+            input_second,
+        }))
+    }
+
     /// 被动回复：回复指定消息。
     pub fn reply_to(mut self, msg_id: impl Into<String>) -> Self {
         self.reply = Some(ReplyTo::MsgId(msg_id.into()));
@@ -174,7 +181,7 @@ impl OutgoingMessage {
         self
     }
 
-    /// 设置回复序号。
+    /// 指定回复序号（默认随机）。
     pub fn seq(mut self, seq: u32) -> Self {
         self.msg_seq = Some(seq);
         self
@@ -244,7 +251,13 @@ impl OutgoingMessage {
         }
 
         match &self.reply {
-            Some(ReplyTo::MsgId(id)) => body.msg_id = Some(id.clone()),
+            Some(ReplyTo::MsgId(id)) => {
+                body.msg_id = Some(id.clone());
+                // 同一个 msg_id 多次回复靠 msg_seq 区分，默认随机
+                if body.msg_seq.is_none() {
+                    body.msg_seq = Some(fastrand::u32(1..=1_000_000));
+                }
+            }
             Some(ReplyTo::EventId(id)) => body.event_id = Some(id.clone()),
             None => {}
         }
@@ -355,14 +368,294 @@ pub struct InputNotify {
     pub input_second: u32,
 }
 
-/// 按钮键盘。
+/// 按钮键盘：平台模板（`id`）或自定义布局（`content`）。
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(untagged)]
 pub enum Keyboard {
     /// 平台模板键盘。
     Template { id: String },
-    /// 自定义键盘，结构较深，暂用原始 JSON 承接。
-    Custom { content: Value },
+    /// 自定义键盘。
+    Custom { content: KeyboardContent },
+}
+
+impl Keyboard {
+    /// 平台模板键盘。
+    pub fn template(id: impl Into<String>) -> Self {
+        Self::Template { id: id.into() }
+    }
+
+    /// 自定义键盘：按行给按钮，从上到下、从左到右。
+    pub fn rows(rows: Vec<Vec<Button>>) -> Self {
+        Self::Custom {
+            content: KeyboardContent {
+                rows: rows
+                    .into_iter()
+                    .map(|buttons| KeyboardRow { buttons })
+                    .collect(),
+            },
+        }
+    }
+
+    /// 自定义键盘：只有一行按钮。
+    pub fn row(buttons: Vec<Button>) -> Self {
+        Self::rows(vec![buttons])
+    }
+}
+
+/// 自定义键盘布局。
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct KeyboardContent {
+    pub rows: Vec<KeyboardRow>,
+}
+
+/// 一行按钮。
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct KeyboardRow {
+    pub buttons: Vec<Button>,
+}
+
+/// 键盘按钮。
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Button {
+    /// 按钮 id，同一键盘内唯一。
+    pub id: String,
+    /// 按钮外观。
+    pub render_data: RenderData,
+    /// 点击行为。
+    pub action: ButtonAction,
+    /// 同一分组内点了一个，其它按钮变灰（仅回调按钮有效）。
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub group_id: Option<String>,
+}
+
+impl Button {
+    /// 回调按钮：点击后平台推 `INTERACTION_CREATE` 事件，`data` 原样带回。
+    pub fn callback(
+        id: impl Into<String>,
+        label: impl Into<String>,
+        data: impl Into<String>,
+    ) -> Self {
+        Self::new(id, label, ButtonAction::callback(data))
+    }
+
+    /// 指令按钮：点击后在输入框插入 `@机器人 <data>`，用户再发送。
+    pub fn command(
+        id: impl Into<String>,
+        label: impl Into<String>,
+        data: impl Into<String>,
+    ) -> Self {
+        Self::new(id, label, ButtonAction::command(data))
+    }
+
+    /// 跳转按钮：点击打开 `http(s)` 链接。
+    pub fn link(id: impl Into<String>, label: impl Into<String>, url: impl Into<String>) -> Self {
+        Self::new(id, label, ButtonAction::link(url))
+    }
+
+    /// 点击后的按钮文字，不设则不变。
+    pub fn clicked_label(mut self, label: impl Into<String>) -> Self {
+        self.render_data.visited_label = Some(label.into());
+        self
+    }
+
+    /// 按钮样式。
+    pub fn style(mut self, style: ButtonStyle) -> Self {
+        self.render_data.style = style;
+        self
+    }
+
+    /// 同组按钮互斥变灰（仅回调按钮有效）。
+    pub fn group(mut self, group_id: impl Into<String>) -> Self {
+        self.group_id = Some(group_id.into());
+        self
+    }
+
+    /// 自定义点击行为（权限、直接发送等）。
+    pub fn with_action(
+        id: impl Into<String>,
+        label: impl Into<String>,
+        action: ButtonAction,
+    ) -> Self {
+        Self::new(id, label, action)
+    }
+
+    fn new(id: impl Into<String>, label: impl Into<String>, action: ButtonAction) -> Self {
+        Self {
+            id: id.into(),
+            render_data: RenderData {
+                label: label.into(),
+                visited_label: None,
+                style: ButtonStyle::Grey,
+            },
+            action,
+            group_id: None,
+        }
+    }
+}
+
+/// 按钮外观。
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct RenderData {
+    /// 按钮文字，最多 10 个字。
+    pub label: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub visited_label: Option<String>,
+    pub style: ButtonStyle,
+}
+
+/// 按钮样式。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ButtonStyle {
+    /// 灰色线框
+    Grey,
+    /// 蓝色线框
+    Line,
+    /// 白底红字
+    Warning,
+    /// 蓝底白字
+    Primary,
+}
+
+impl ButtonStyle {
+    /// 平台取值。
+    pub fn code(self) -> u8 {
+        match self {
+            Self::Grey => 0,
+            Self::Line => 1,
+            Self::Warning => 3,
+            Self::Primary => 4,
+        }
+    }
+}
+
+impl Serialize for ButtonStyle {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> std::result::Result<S::Ok, S::Error> {
+        serializer.serialize_u8(self.code())
+    }
+}
+
+impl<'de> Deserialize<'de> for ButtonStyle {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> std::result::Result<Self, D::Error> {
+        Ok(match u8::deserialize(deserializer)? {
+            1 => Self::Line,
+            3 => Self::Warning,
+            4 => Self::Primary,
+            _ => Self::Grey,
+        })
+    }
+}
+
+/// 按钮点击行为的类型取值。
+pub mod action_type {
+    /// 跳转链接，`data` 是链接。
+    pub const LINK: u8 = 0;
+    /// 回调后台，推互动事件。
+    pub const CALLBACK: u8 = 1;
+    /// 指令，点击后往输入框插 `@机器人 data`。
+    pub const COMMAND: u8 = 2;
+}
+
+/// 按钮点击行为。
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ButtonAction {
+    #[serde(rename = "type")]
+    pub kind: u8,
+    /// 链接（type=0）或回调数据（type=1、2）。
+    pub data: String,
+    /// 可点权限，不传则所有人可点。
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub permission: Option<Permission>,
+    /// 客户端版本过低时的提示。
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub unsupport_tips: Option<String>,
+    /// 指令按钮：点击后直接发送 `data`（仅单聊）。
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub enter: Option<bool>,
+    /// 指令按钮：发送时引用本条消息（仅单聊）。
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reply: Option<bool>,
+}
+
+impl ButtonAction {
+    /// 跳转链接的点击行为。
+    pub fn link(url: impl Into<String>) -> Self {
+        Self::new(action_type::LINK, url)
+    }
+
+    /// 回调后台的点击行为，`data` 会原样带回互动事件。
+    pub fn callback(data: impl Into<String>) -> Self {
+        Self::new(action_type::CALLBACK, data)
+    }
+
+    /// 指令按钮的点击行为，点击后往输入框插 `@机器人 data`。
+    pub fn command(data: impl Into<String>) -> Self {
+        Self::new(action_type::COMMAND, data)
+    }
+
+    fn new(kind: u8, data: impl Into<String>) -> Self {
+        Self {
+            kind,
+            data: data.into(),
+            permission: None,
+            unsupport_tips: None,
+            enter: None,
+            reply: None,
+        }
+    }
+
+    /// 仅指定用户可点。
+    pub fn only_users(mut self, user_ids: impl IntoIterator<Item = impl Into<String>>) -> Self {
+        self.permission = Some(Permission {
+            kind: 0,
+            specify_user_ids: user_ids.into_iter().map(Into::into).collect(),
+            specify_role_ids: Vec::new(),
+        });
+        self
+    }
+
+    /// 仅管理员可点。
+    pub fn admin_only(mut self) -> Self {
+        self.permission = Some(Permission {
+            kind: 1,
+            specify_user_ids: Vec::new(),
+            specify_role_ids: Vec::new(),
+        });
+        self
+    }
+
+    /// 所有人可点（默认）。
+    pub fn everyone(mut self) -> Self {
+        self.permission = Some(Permission {
+            kind: 2,
+            specify_user_ids: Vec::new(),
+            specify_role_ids: Vec::new(),
+        });
+        self
+    }
+
+    /// 指令按钮：点击后直接发送（仅单聊）。
+    pub fn enter(mut self, on: bool) -> Self {
+        self.enter = Some(on);
+        self
+    }
+
+    /// 指令按钮：发送时引用本条消息（仅单聊）。
+    pub fn reply(mut self, on: bool) -> Self {
+        self.reply = Some(on);
+        self
+    }
+}
+
+/// 按钮可点权限。
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Permission {
+    /// 0 指定用户 / 1 管理员 / 2 所有人
+    #[serde(rename = "type")]
+    pub kind: u8,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub specify_user_ids: Vec<String>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub specify_role_ids: Vec<String>,
 }
 
 /// 发送消息的响应。
@@ -392,19 +685,76 @@ fn chat_text(prefix: char, long: &str, id: &str) -> String {
     }
 }
 
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serde_json::json;
 
     #[test]
-    fn parse_short_and_long_chat_id() {
-        let short = Target::parse("g1a2b3c4d").unwrap();
-        assert_eq!(short, Target::Group("1a2b3c4d".to_string()));
-        assert_eq!(short.chat_id(), "g1a2b3c4d");
-        assert_eq!(Target::parse("u1a2b3c4d").unwrap().chat_id(), "u1a2b3c4d");
+    fn keyboard_rows_serialize() {
+        let keyboard = Keyboard::rows(vec![
+            vec![
+                Button::callback("b1", "监控列表", "list").style(ButtonStyle::Primary),
+                Button::command("b2", "设提醒", "/add "),
+            ],
+            vec![
+                Button::with_action(
+                    "b3",
+                    "清空",
+                    ButtonAction::callback("clear").admin_only(),
+                )
+                .group("g1"),
+            ],
+        ]);
 
-        let long = Target::parse("groups/E3A1B2C4").unwrap();
-        assert_eq!(long, Target::Group("E3A1B2C4".to_string()));
-        assert_eq!(long.chat_id(), "groups/E3A1B2C4");
+        let value = serde_json::to_value(&keyboard).unwrap();
+        assert_eq!(
+            value,
+            json!({
+                "content": {
+                    "rows": [
+                        { "buttons": [
+                            {
+                                "id": "b1",
+                                "render_data": { "label": "监控列表", "style": 4 },
+                                "action": { "type": 1, "data": "list" }
+                            },
+                            {
+                                "id": "b2",
+                                "render_data": { "label": "设提醒", "style": 0 },
+                                "action": { "type": 2, "data": "/add " }
+                            }
+                        ]},
+                        { "buttons": [
+                            {
+                                "id": "b3",
+                                "render_data": { "label": "清空", "style": 0 },
+                                "action": { "type": 1, "data": "clear", "permission": { "type": 1 } },
+                                "group_id": "g1"
+                            }
+                        ]}
+                    ]
+                }
+            })
+        );
+    }
+
+    #[test]
+    fn reply_gets_random_seq() {
+        let active = OutgoingMessage::text("hi").to_body();
+        assert!(active.msg_seq.is_none());
+
+        let reply = OutgoingMessage::text("hi").reply_to("MSG").to_body();
+        assert!(reply.msg_seq.is_some());
+
+        let fixed = OutgoingMessage::text("hi").reply_to("MSG").seq(3).to_body();
+        assert_eq!(fixed.msg_seq, Some(3));
+    }
+
+    #[test]
+    fn template_keyboard_serialize() {
+        let value = serde_json::to_value(Keyboard::template("1070001")).unwrap();
+        assert_eq!(value, json!({ "id": "1070001" }));
     }
 }

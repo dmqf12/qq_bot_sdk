@@ -229,10 +229,10 @@ impl BotClient {
         let status = resp.status();
         if !status.is_success() {
             let text = resp.text().await.unwrap_or_default();
-            return Err(Error::Other(format!(
-                "分片 {} 上传失败: HTTP {status} {text}",
-                job.part.index
-            )));
+            return Err(Error::Api {
+                code: i64::from(status.as_u16()),
+                message: format!("分片 {} 上传失败: {text}", job.part.index),
+            });
         }
 
         let body = json!({
@@ -302,7 +302,9 @@ fn is_part_retryable(err: &Error) -> bool {
         return true;
     }
     match err {
-        Error::Api { code, .. } => matches!(code, 40093001 | 850026 | 850027),
+        Error::Api { code, .. } => {
+            matches!(code, 40093001 | 850026 | 850027 | 429) || (500..600).contains(code)
+        }
         Error::Http(_) => true,
         _ => false,
     }

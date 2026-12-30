@@ -6,14 +6,15 @@ use std::sync::Arc;
 
 use futures_util::future::BoxFuture;
 
-use crate::client::BotClient;
-use crate::config::Credentials;
+use crate::api::interaction::InteractionCode;
+use crate::client::{BotClient, Credentials};
 use crate::error::{Error, Result};
 use crate::gateway::{EventHandler, Gateway, GatewayOptions};
-use crate::model::event::Event;
+use crate::model::event::{Event, EventKind};
 use crate::model::gateway::Intents;
 use crate::model::media::FileType;
 use crate::model::message::{OutgoingMessage, SentMessage, Target};
+use crate::model::panel::{Panel, PanelItem, PanelScope};
 use crate::short_id::SHORT_ID_DIR;
 
 /// 事件回调：`Fn(事件, Bot)`，在独立任务里执行，不阻塞收包。
@@ -25,6 +26,8 @@ pub struct To {
     pub chat_id: String,
     /// 被动回复的消息 id；主动消息为 `None`
     pub msg_id: Option<String>,
+    /// 回应事件的 event_id；普通消息为 `None`
+    pub event_id: Option<String>,
 }
 
 impl To {
@@ -34,6 +37,7 @@ impl To {
         Self {
             chat_id: chat_id.into(),
             msg_id: None,
+            event_id: None,
         }
     }
 
@@ -44,9 +48,14 @@ impl To {
 
 impl From<&Event> for To {
     fn from(event: &Event) -> Self {
+        let (msg_id, event_id) = match event.kind {
+            EventKind::Interaction => (None, Some(event.event_id.as_str())),
+            _ => (Some(event.msg_id.as_str()), None),
+        };
         Self {
             chat_id: event.chat_id.clone(),
-            msg_id: Some(event.msg_id.clone()),
+            msg_id: msg_id.filter(|id| !id.is_empty()).map(str::to_string),
+            event_id: event_id.filter(|id| !id.is_empty()).map(str::to_string),
         }
     }
 }
@@ -104,7 +113,7 @@ impl Bot {
         }
     }
 
-    /// 改用其它 `file_info` 缓存路径（默认 `config/file_info.json`）。
+    /// 改用其它 `file_info` 缓存路径（默认 `file_info.json`）。
     pub fn with_file_cache(mut self, path: impl Into<PathBuf>) -> Result<Self> {
         self.client = Arc::new(BotClient::clone(&self.client).with_file_cache(path)?);
         Ok(self)
@@ -221,6 +230,50 @@ impl Bot {
             .await
     }
 
+    /// 回应互动事件（按钮回调 / 快捷菜单）：收到事件后 3 秒内必须调用，
+    /// 否则用户端一直转圈。只回应一次，之后可以正常给该会话发消息。
+    pub async fn respond_interaction(
+        &self,
+        event: &Event,
+        result: InteractionCode,
+    ) -> Result<()> {
+        let interaction = event
+            .interaction
+            .as_ref()
+            .ok_or_else(|| Error::Other("这不是互动事件".into()))?;
+        self.client
+            .respond_interaction(&interaction.id, result)
+            .await
+    }
+
+    /// 注册指令：新建一个对该场景全体生效的指令面板，返回 `panel_id`。
+    ///
+    /// ```
+    /// # use qq_bot_sdk::{PanelItem, PanelScope};
+    /// let items = vec![
+    ///     PanelItem::command("/add", "添加提醒"),
+    ///     PanelItem::command("/list", "查看提醒"),
+    ///     PanelItem::link("官网", "打开官网", "https://example.com"),
+    /// ];
+    /// # let _ = (items, PanelScope::Group);
+    /// ```
+    pub async fn register_commands(
+        &self,
+        scope: PanelScope,
+        items: Vec<PanelItem>,
+    ) -> Result<String> {
+        self.client
+            .create_panel(scope, &Panel::new(items), Vec::new())
+            .await
+    }
+
+    /// 覆盖已注册的指令。
+    pub async fn update_commands(&self, panel_id: &str, items: Vec<PanelItem>) -> Result<()> {
+        self.client
+            .update_panel(panel_id, &Panel::new(items))
+            .await
+    }
+
     /// 用短码查回原始 id（`chat_id` / `user_id` 返回 openid，`msg_id` / `event_id` 返回原串）。
     ///
     /// 需要先 `enable_short_id()`。
@@ -244,10 +297,55 @@ impl Bot {
     }
 }
 
-/// 被动回复时自动把 `msg_id` 写进消息体。
+/// 被动回复时自动把 `msg_id` / `event_id` 写进消息体。
 fn bind_reply(to: &To, message: OutgoingMessage) -> OutgoingMessage {
-    match &to.msg_id {
-        Some(msg_id) => message.reply_to(msg_id.clone()),
-        None => message,
+    if let Some(msg_id) = &to.msg_id {
+        return message.reply_to(msg_id.clone());
+    }
+    if let Some(event_id) = &to.event_id {
+        return message.reply_event(event_id.clone());
+    }
+    message
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::model::event::RawEvent;
+    use serde_json::json;
+
+    fn event(t: &str, d: serde_json::Value) -> Event {
+        Event::from_raw(RawEvent {
+            id: None,
+            t: t.to_string(),
+            d,
+            s: None,
+        })
+    }
+
+    #[test]
+    fn to_from_event() {
+        let text = event(
+            "C2C_MESSAGE_CREATE",
+            json!({ "id": "MSG", "author": { "user_openid": "U1" } }),
+        );
+        let to = To::from(&text);
+        assert_eq!(to.msg_id.as_deref(), Some("MSG"));
+        assert!(to.event_id.is_none());
+
+        // 没有 msg_id 的事件不能回空串
+        let join = event(
+            "GROUP_JOIN_REQUEST",
+            json!({ "group_openid": "G1", "member_openid": "M1" }),
+        );
+        assert!(To::from(&join).msg_id.is_none());
+
+        let interaction = event(
+            "INTERACTION_CREATE",
+            json!({ "id": "IT", "type": 11, "scene": "c2c", "user_openid": "U1" }),
+        );
+        let to = To::from(&interaction);
+        assert!(to.msg_id.is_none());
+        assert!(to.event_id.is_none());
     }
 }

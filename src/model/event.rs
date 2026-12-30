@@ -29,6 +29,8 @@ pub enum EventKind {
     File,
     /// 加群请求
     GroupJoinRequest,
+    /// 互动事件：按钮回调、快捷菜单等
+    Interaction,
     /// 其它事件（保留平台原始事件名）
     Other(String),
 }
@@ -39,8 +41,29 @@ impl std::fmt::Display for EventKind {
             EventKind::Text => f.write_str("text"),
             EventKind::File => f.write_str("file"),
             EventKind::GroupJoinRequest => f.write_str("group_join_request"),
+            EventKind::Interaction => f.write_str("interaction"),
             EventKind::Other(kind) => f.write_str(kind),
         }
+    }
+}
+
+/// 互动事件的数据（仅 `INTERACTION_CREATE`）。
+#[derive(Debug, Clone, Default)]
+pub struct Interaction {
+    /// 互动 id，回应时用
+    pub id: String,
+    /// 互动类型：11 按钮回调 / 12 快捷菜单 / 13 消息反馈 / 14 清空会话 ...
+    pub kind: u8,
+    /// 按钮 id
+    pub button_id: String,
+    /// 按钮的 `data`
+    pub button_data: String,
+}
+
+impl Interaction {
+    /// 需要回应（`PUT /interactions/{id}`）的类型：按钮回调、快捷菜单。
+    pub fn needs_response(&self) -> bool {
+        matches!(self.kind, 11 | 12)
     }
 }
 
@@ -61,6 +84,8 @@ pub struct Event {
     pub content: String,
     /// 消息附件
     pub attachments: Vec<Attachment>,
+    /// 互动数据（仅互动事件）
+    pub interaction: Option<Interaction>,
 }
 
 impl Event {
@@ -97,6 +122,17 @@ impl Event {
                 format!("groups/{}", text("group_openid")),
                 text("member_openid"),
             ),
+            "INTERACTION_CREATE" => match data.get("scene").and_then(Value::as_str) {
+                Some("group") => (
+                    format!("groups/{}", text("group_openid")),
+                    text("group_member_openid"),
+                ),
+                Some("c2c") => {
+                    let user = text("user_openid");
+                    (format!("users/{user}"), user)
+                }
+                _ => (String::new(), String::new()),
+            },
             _ => (String::new(), String::new()),
         };
 
@@ -109,6 +145,7 @@ impl Event {
                 }
             }
             "GROUP_JOIN_REQUEST" => EventKind::GroupJoinRequest,
+            "INTERACTION_CREATE" => EventKind::Interaction,
             other => EventKind::Other(other.to_string()),
         };
 
@@ -120,7 +157,30 @@ impl Event {
             kind,
             content: text("content"),
             attachments,
+            interaction: (raw.t == "INTERACTION_CREATE").then(|| interaction(data)),
         }
+    }
+}
+
+/// 解析互动事件体，按钮数据在 `data.resolved` 里。
+fn interaction(data: &Value) -> Interaction {
+    let resolved = data.get("data").and_then(|d| d.get("resolved"));
+    let field = |key: &str| {
+        resolved
+            .and_then(|r| r.get(key))
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_string()
+    };
+    Interaction {
+        id: data
+            .get("id")
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_string(),
+        kind: data.get("type").and_then(Value::as_u64).unwrap_or_default() as u8,
+        button_id: field("button_id"),
+        button_data: field("button_data"),
     }
 }
 
@@ -220,6 +280,52 @@ mod tests {
         assert_eq!(event.chat_id, "groups/GROUP_OPENID");
         assert_eq!(event.user_id, "MEMBER_OPENID");
         assert_eq!(event.kind, EventKind::GroupJoinRequest);
+    }
+
+    #[test]
+    fn interaction_button_click() {
+        let event = Event::from_raw(raw(
+            "INTERACTION_CREATE",
+            json!({
+                "id": "INTERACTION_ID",
+                "type": 11,
+                "scene": "group",
+                "group_openid": "GROUP_OPENID",
+                "group_member_openid": "MEMBER_OPENID",
+                "data": {
+                    "type": 11,
+                    "resolved": { "button_id": "b1", "button_data": "list" }
+                }
+            }),
+        ));
+
+        assert_eq!(event.kind, EventKind::Interaction);
+        assert_eq!(event.chat_id, "groups/GROUP_OPENID");
+        assert_eq!(event.user_id, "MEMBER_OPENID");
+        let interaction = event.interaction.unwrap();
+        assert_eq!(interaction.id, "INTERACTION_ID");
+        assert_eq!(interaction.kind, 11);
+        assert_eq!(interaction.button_id, "b1");
+        assert_eq!(interaction.button_data, "list");
+        assert!(interaction.needs_response());
+    }
+
+    #[test]
+    fn interaction_c2c_button_click() {
+        let event = Event::from_raw(raw(
+            "INTERACTION_CREATE",
+            json!({
+                "id": "INTERACTION_ID",
+                "type": 11,
+                "scene": "c2c",
+                "user_openid": "USER_OPENID",
+                "data": { "type": 11, "resolved": { "button_data": "del:3" } }
+            }),
+        ));
+
+        assert_eq!(event.chat_id, "users/USER_OPENID");
+        assert_eq!(event.user_id, "USER_OPENID");
+        assert_eq!(event.interaction.unwrap().button_data, "del:3");
     }
 
     #[test]

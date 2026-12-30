@@ -13,10 +13,12 @@
 //!
 //! 本地文件复用前重新算 md5 比对，内容变了就重新上传并覆盖条目；链接按 key 直接命中。
 //! 键不带会话：同一个文件 / 链接在任何会话里都复用同一份 `file_info`。
+//! 平台给了 `ttl` 的条目过期后不再复用，会重新上传。
 
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::Mutex;
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
 
@@ -26,10 +28,10 @@ use crate::model::media::UploadedFile;
 /// 一条缓存记录。
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct CacheEntry {
-    /// 本地文件的 MD5；链接条目为空
     #[serde(default)]
     pub md5: String,
-    /// 上传接口的原始返回
+    #[serde(default)]
+    pub stored_at: u64,
     pub file_info: UploadedFile,
 }
 
@@ -64,6 +66,9 @@ impl FileCache {
         if !md5.is_empty() && entry.md5 != md5 {
             return None;
         }
+        if expired(entry) {
+            return None;
+        }
         Some(entry.file_info.clone())
     }
 
@@ -71,6 +76,7 @@ impl FileCache {
     pub(crate) fn store(&self, key: &str, md5: &str, uploaded: &UploadedFile) -> Result<()> {
         let entry = CacheEntry {
             md5: md5.to_string(),
+            stored_at: now_secs(),
             file_info: uploaded.clone(),
         };
         self.entries
@@ -95,6 +101,21 @@ impl FileCache {
         std::fs::write(&self.path, text)?;
         Ok(())
     }
+}
+
+/// 平台的 ttl 是秒，0 表示长期有效。
+fn expired(entry: &CacheEntry) -> bool {
+    match entry.file_info.ttl {
+        Some(ttl) if ttl > 0 => now_secs().saturating_sub(entry.stored_at) >= ttl,
+        _ => false,
+    }
+}
+
+fn now_secs() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0)
 }
 
 #[cfg(test)]
@@ -142,6 +163,22 @@ mod tests {
             "INFO"
         );
         assert!(cache.lookup("https://example.com/b.jpg", "").is_none());
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn expired_entry_misses() {
+        let path = temp_file("ttl");
+        let cache = FileCache::open(&path).unwrap();
+
+        cache.store("/a.jpg", "abc", &uploaded()).unwrap();
+        assert!(cache.lookup("/a.jpg", "abc").is_some());
+
+        // 把写入时间改到很久以前，ttl=3600 就该算过期
+        let mut entry = cache.entries.lock().unwrap().remove("/a.jpg").unwrap();
+        entry.stored_at = 1;
+        cache.entries.lock().unwrap().insert("/a.jpg".into(), entry);
+        assert!(cache.lookup("/a.jpg", "abc").is_none());
         let _ = std::fs::remove_file(&path);
     }
 }

@@ -10,7 +10,7 @@ use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
 
-use crate::config::Credentials;
+use crate::client::Credentials;
 use crate::error::{Error, Result};
 
 const TOKEN_URL: &str = "https://bots.qq.com/app/getAppAccessToken";

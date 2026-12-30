@@ -8,7 +8,6 @@ use reqwest::Method;
 use serde_json::Value;
 
 use crate::cache::FileCache;
-use crate::config::Credentials;
 use crate::error::{Error, Result};
 use crate::short_id::ShortId;
 use crate::token;
@@ -17,10 +16,42 @@ use crate::token;
 const API_BASE: &str = "https://api.bot.qq.com";
 
 /// 默认的 `file_info` 缓存文件。
-const CACHE_PATH: &str = "config/file_info.json";
+const CACHE_PATH: &str = "file_info.json";
 
 /// 允许重试的错误最多重试几次。
 const MAX_RETRIES: u32 = 3;
+
+/// 单次请求超时。
+const REQUEST_TIMEOUT: Duration = Duration::from_secs(60);
+
+/// 建连超时。
+const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
+
+/// 机器人在 QQ 开放平台的凭证。
+#[derive(Clone)]
+pub struct Credentials {
+    pub app_id: String,
+    pub client_secret: String,
+}
+
+impl Credentials {
+    pub fn new(app_id: impl Into<String>, client_secret: impl Into<String>) -> Self {
+        Self {
+            app_id: app_id.into(),
+            client_secret: client_secret.into(),
+        }
+    }
+}
+
+/// 打印时不暴露 secret。
+impl std::fmt::Debug for Credentials {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Credentials")
+            .field("app_id", &self.app_id)
+            .field("client_secret", &"***")
+            .finish()
+    }
+}
 
 /// QQ 机器人 API 客户端。
 #[derive(Debug, Clone)]
@@ -32,7 +63,7 @@ pub struct BotClient {
 }
 
 impl BotClient {
-    /// 用 appid / secret 创建客户端，自动启用 `config/file_info.json` 缓存。
+    /// 用 appid / secret 创建客户端，自动启用 `file_info.json` 缓存。
     pub fn new(creds: Credentials) -> Self {
         let file_cache = match FileCache::open(CACHE_PATH) {
             Ok(cache) => Some(Arc::new(cache)),
@@ -41,8 +72,16 @@ impl BotClient {
                 None
             }
         };
+        let http = reqwest::Client::builder()
+            .timeout(REQUEST_TIMEOUT)
+            .connect_timeout(CONNECT_TIMEOUT)
+            .build()
+            .unwrap_or_else(|e| {
+                eprintln!("[qq_bot_sdk] 创建 HTTP 客户端失败: {e}");
+                reqwest::Client::new()
+            });
         Self {
-            http: reqwest::Client::new(),
+            http,
             creds,
             file_cache,
             short_id: None,
@@ -59,14 +98,6 @@ impl BotClient {
     pub fn with_short_id(mut self, dir: impl Into<PathBuf>) -> Result<Self> {
         self.short_id = Some(Arc::new(ShortId::open(dir)?));
         Ok(self)
-    }
-
-    pub fn appid(&self) -> &str {
-        &self.creds.app_id
-    }
-
-    pub fn secret(&self) -> &str {
-        &self.creds.client_secret
     }
 
     /// 发起请求，自动附带 `Authorization: QQBot <token>` 并按平台规则重试。
